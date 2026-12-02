@@ -1,6 +1,6 @@
 # n8n templates for Fetchproof
 
-Four n8n workflows I use for pulling public social data into automations. Each one is a JSON file you can import, and every API call goes through a plain HTTP Request node, so you won't need a community node.
+Five n8n workflows I use for pulling public social data into automations. Each one is a JSON file you can import, and every API call goes through a plain HTTP Request node, so you won't need a community node.
 
 | Workflow | What it does | Credits per run |
 |---|---|---|
@@ -8,8 +8,9 @@ Four n8n workflows I use for pulling public social data into automations. Each o
 | [`meta-ad-library-competitor-monitor.json`](workflows/meta-ad-library-competitor-monitor.json) | Runs every Monday at 8am, pulls a brand's active Meta Ad Library ads for one country, and outputs one row per ad sorted by how long it has been running | 1 per page of results |
 | [`tiktok-viral-video-researcher.json`](workflows/tiktok-viral-video-researcher.json) | Searches TikTok for a keyword and ranks the videos by views divided by the creator's follower count, so small accounts with big videos come first | 1 per page of results |
 | [`instagram-creator-audit.json`](workflows/instagram-creator-audit.json) | Takes an Instagram handle and returns one record: followers, bio link, reel/carousel/photo mix over the latest 12 posts, posting cadence and top hashtags | 2 |
+| [`tiktok-transcript-to-srt-and-hook.json`](workflows/tiktok-transcript-to-srt-and-hook.json) | Takes a list of TikTok URLs and returns one record per video: plain text, an SRT file, the first five seconds of speech, word count and words per minute | 1 per video (0 if it has no captions) |
 
-Both use the [Fetchproof API](https://fetchproof.com). New accounts get 100 free credits, which covers a lot of test runs. Failed or blocked requests cost nothing.
+They all use the [Fetchproof API](https://fetchproof.com). New accounts get 100 free credits, which covers a lot of test runs. Failed or blocked requests cost nothing.
 
 ## Setup
 
@@ -19,7 +20,7 @@ Both use the [Fetchproof API](https://fetchproof.com). New accounts get 100 free
    - Value: your key
 3. Import a workflow: **Workflows → Import from File**, or paste the raw JSON onto the canvas.
 4. Open each HTTP Request node and pick the credential from step 2. n8n doesn't carry credentials across instances, so you'll need to do this once per node.
-5. Edit the Set node (`Video URL`, `Competitor`, `Keyword` or `Handle`) and run it.
+5. Edit the Set node (`Video URL`, `Competitor`, `Keyword`, `Handle` or `Video URLs`) and run it.
 
 ## YouTube transcript + metadata
 
@@ -89,7 +90,7 @@ Things to know:
 - The search reads TikTok's keyword page as a US visitor. The `date_posted`, `sort_by` and `region` parameters are accepted but ignored, so filter by the `posted` field if you only want recent videos.
 - Follower counts for big accounts are rounded by TikTok (5000000 and so on). The ratio is a ranking signal, not an exact figure.
 - For the next page, pass the response's `cursor` back as `cursor`.
-- To get the spoken opening of a winner, pass its URL to `GET /v1/tiktok/video/transcript` (the YouTube template shows the pattern).
+- To get the spoken opening of a winner, pass its URL to the TikTok transcript workflow below.
 
 ## Instagram creator audit
 
@@ -132,6 +133,52 @@ Things to know:
 - Instagram doesn't give out like or view counts to signed-out visitors, so this audit covers cadence, formats and captions. It doesn't cover engagement.
 - Only the latest 12 posts come back. Pagination isn't supported.
 - To audit a list of creators, put one handle per item in the Set node or read them from a sheet. Each handle costs 2 credits.
+
+## TikTok transcripts to text, SRT and hook
+
+```
+Run it → Video URLs → One item per URL → Get transcript → Build record
+```
+
+Call:
+
+- `GET https://api.fetchproof.com/v1/tiktok/video/transcript?url=...&language=`
+
+Paste TikTok links into `Video URLs`, one per line. Duplicates and blank lines get dropped. Leave `language` empty to get the video's original captions, or set a two-letter code like `es`.
+
+The transcript comes from the captions TikTok already has for the video (auto-generated or the creator's own). Nothing gets sent to a speech-to-text model, so a video with no captions comes back as `ok: false` with `no captions on this video`. That case costs 0 credits.
+
+One record looks like this (text, SRT and WebVTT trimmed):
+
+```json
+{
+  "ok": true,
+  "url": "https://www.tiktok.com/@nbcnews/video/7709321258004909326",
+  "handle": "nbcnews",
+  "video_id": "7709321258004909326",
+  "language": "en",
+  "hook": "Take a look at what prompted an emergency call in Texas. Animal Services officers responded to a report of a sick alligator.",
+  "first_words_at": 0.1,
+  "spoken_seconds": 16.1,
+  "word_count": 48,
+  "words_per_minute": 179,
+  "text": "Take a look at what prompted an emergency call in Texas. Animal Services officers responded to ...",
+  "srt": "1\n00:00:00,060 --> 00:00:02,780\nTake a look at what prompted an emergency call in Texas.\n\n2\n...",
+  "webvtt": "WEBVTT\n\n\n00:00:00.060 --> 00:00:02.780\n...",
+  "credits_used": 1
+}
+```
+
+`hook` is every caption line that starts in the first five seconds. Change `HOOK_SECONDS` at the top of the `Build record` code if you want a longer window. `first_words_at` tells you how long the video waits before anyone speaks, which is worth checking when you're comparing a batch of videos in the same niche.
+
+Ways to use the output:
+
+- **Repurposing:** send `text` to an LLM node to draft a blog post, newsletter section or thread from a video.
+- **Subtitles:** write `srt` to a file with a Convert to File node and load it into an editor.
+- **Hook swipe file:** append `handle`, `hook`, `first_words_at` and `url` to a Google Sheet for every video you save.
+- **Agent tool:** swap the manual trigger for a Webhook trigger, set `urls` in the Set node to `{{ $json.body.urls }}`, and add a Respond to Webhook node at the end. An agent can then POST a few URLs and get clean text back.
+
+To find the videos in the first place, run the TikTok viral video researcher above and feed its `url` column in here.
 
 ## Errors
 

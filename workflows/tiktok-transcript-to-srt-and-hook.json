@@ -1,0 +1,153 @@
+{
+  "name": "TikTok videos to transcript, SRT and hook (Fetchproof)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "5f7a5242-295c-5160-b0b3-798ea8d2ae3e",
+      "name": "Run it",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c4e4c4a3-1b76-5771-957d-e77239889e78",
+              "name": "urls",
+              "value": "https://www.tiktok.com/@nbcnews/video/7709321258004909326\nhttps://www.tiktok.com/@charlidamelio/video/7137423965982592302",
+              "type": "string"
+            },
+            {
+              "id": "40d97fb9-f4a7-56cc-9c08-c342df4d0556",
+              "name": "language",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0a94e32b-a20f-59b8-8e65-f6d0f587bab2",
+      "name": "Video URLs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per TikTok URL. Blank lines and duplicates are skipped.\nconst raw = String($input.first().json.urls ?? '');\nconst urls = [...new Set(raw.split(/[\\s,]+/).map((u) => u.trim()).filter((u) => u.startsWith('http')))];\nreturn urls.map((url) => ({ json: { url, language: $input.first().json.language ?? '' } }));\n"
+      },
+      "id": "6c7cccf1-4804-57e6-b68f-0b558fa88525",
+      "name": "One item per URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.fetchproof.com/v1/tiktok/video/transcript",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.url }}"
+            },
+            {
+              "name": "language",
+              "value": "={{ $json.language }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4ff03363-9987-5d4a-a9e9-7f4f642a5fb4",
+      "name": "Get transcript",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the transcript response into one record per video: plain text, SRT, the opening hook and pacing.\nconst HOOK_SECONDS = 5; // how much of the opening counts as the hook\n\nconst res = $json;\nconst url = $('One item per URL').item.json.url;\nconst handleOf = (u) => (String(u ?? '').match(/tiktok\\.com\\/@([^/?#]+)/) || [])[1] ?? null;\nconst handle = handleOf(res.url) ?? handleOf(url);\n\nif (res.success === false || res.error) {\n  // API errors come back as JSON. When the HTTP node catches a 4xx/5xx, n8n wraps it as \"404 - {...}\".\n  let error = res.message || (typeof res.error === 'object' ? res.error?.message : res.error) || 'request failed';\n  const body = String(error).match(/\\{.*\\}/s);\n  if (body) { try { error = JSON.parse(body[0].replace(/\\\\\"/g, '\"')).message || error; } catch {} }\n  return { json: { ok: false, url, handle, error } };\n}\n\nconst segments = Array.isArray(res.transcript_with_timestamp) ? res.transcript_with_timestamp : [];\nif (!segments.length) {\n  // No captions on this video. The API doesn't charge for that.\n  return { json: { ok: false, url, handle, video_id: res.id ?? null, error: 'no captions on this video', credits_used: res.credits_charged ?? 0 } };\n}\n\nconst pad = (n, w = 2) => String(n).padStart(w, '0');\nconst srtTime = (s) => {\n  const ms = Math.round(s * 1000);\n  return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`;\n};\nconst srt = segments\n  .map((seg, i) => `${i + 1}\\n${srtTime(seg.start)} --> ${srtTime(seg.end)}\\n${String(seg.text).trim()}\\n`)\n  .join('\\n');\n\nconst text = (res.text ?? segments.map((s) => s.text).join(' ')).replace(/\\s+/g, ' ').trim();\nconst words = text ? text.split(' ').length : 0;\nconst spokenSeconds = segments[segments.length - 1].end - segments[0].start;\nconst hookSegments = segments.filter((s) => s.start < HOOK_SECONDS);\n\nreturn {\n  json: {\n    ok: true,\n    url,\n    handle,\n    video_id: res.id ?? null,\n    language: res.language ?? null,\n    hook: (hookSegments.length ? hookSegments : segments.slice(0, 1)).map((s) => String(s.text).trim()).join(' '),\n    first_words_at: Math.round(segments[0].start * 10) / 10,\n    spoken_seconds: Math.round(spokenSeconds * 10) / 10,\n    word_count: words,\n    words_per_minute: spokenSeconds > 0 ? Math.round((words / spokenSeconds) * 60) : null,\n    text,\n    srt,\n    webvtt: res.transcript ?? null,\n    credits_used: res.credits_charged ?? null,\n    credits_remaining: res.credits_remaining ?? null,\n  },\n};\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "04883fa7-35b6-5a48-b79b-db1078004371",
+      "name": "Build record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Run it": {
+      "main": [
+        [
+          {
+            "node": "Video URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video URLs": {
+      "main": [
+        [
+          {
+            "node": "One item per URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per URL": {
+      "main": [
+        [
+          {
+            "node": "Get transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get transcript": {
+      "main": [
+        [
+          {
+            "node": "Build record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
