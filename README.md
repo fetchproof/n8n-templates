@@ -1,6 +1,6 @@
 # n8n templates for Fetchproof
 
-Five n8n workflows I use for pulling public social data into automations. Each one is a JSON file you can import, and every API call goes through a plain HTTP Request node, so you won't need a community node.
+Six n8n workflows I use for pulling public social data into automations. Each one is a JSON file you can import, and every API call goes through a plain HTTP Request node, so you won't need a community node.
 
 | Workflow | What it does | Credits per run |
 |---|---|---|
@@ -9,6 +9,7 @@ Five n8n workflows I use for pulling public social data into automations. Each o
 | [`tiktok-viral-video-researcher.json`](workflows/tiktok-viral-video-researcher.json) | Searches TikTok for a keyword and ranks the videos by views divided by the creator's follower count, so small accounts with big videos come first | 1 per page of results |
 | [`instagram-creator-audit.json`](workflows/instagram-creator-audit.json) | Takes an Instagram handle and returns one record: followers, bio link, reel/carousel/photo mix over the latest 12 posts, posting cadence and top hashtags | 2 |
 | [`tiktok-transcript-to-srt-and-hook.json`](workflows/tiktok-transcript-to-srt-and-hook.json) | Takes a list of TikTok URLs and returns one record per video: plain text, an SRT file, the first five seconds of speech, word count and words per minute | 1 per video (0 if it has no captions) |
+| [`reddit-buying-intent-alerts.json`](workflows/reddit-buying-intent-alerts.json) | Every morning, searches the subreddits you pick for your keywords and returns only new posts where someone asks for a tool, complains, talks price or mentions switching. Self-promo posts are dropped | 1 per subreddit and keyword (0 when nothing matches) |
 
 They all use the [Fetchproof API](https://fetchproof.com). New accounts get 100 free credits, which covers a lot of test runs. Failed or blocked requests cost nothing.
 
@@ -20,7 +21,7 @@ They all use the [Fetchproof API](https://fetchproof.com). New accounts get 100 
    - Value: your key
 3. Import a workflow: **Workflows → Import from File**, or paste the raw JSON onto the canvas.
 4. Open each HTTP Request node and pick the credential from step 2. n8n doesn't carry credentials across instances, so you'll need to do this once per node.
-5. Edit the Set node (`Video URL`, `Competitor`, `Keyword`, `Handle` or `Video URLs`) and run it.
+5. Edit the Set node (`Video URL`, `Competitor`, `Keyword`, `Handle`, `Video URLs` or `Watch list`) and run it.
 
 ## YouTube transcript + metadata
 
@@ -179,6 +180,57 @@ Ways to use the output:
 - **Agent tool:** swap the manual trigger for a Webhook trigger, set `urls` in the Set node to `{{ $json.body.urls }}`, and add a Respond to Webhook node at the end. An agent can then POST a few URLs and get clean text back.
 
 To find the videos in the first place, run the TikTok viral video researcher above and feed its `url` column in here.
+
+## Reddit buying-intent alerts
+
+```
+Every day 8am (or Run it) → Watch list → One search per pair → Search Reddit → New posts with intent
+```
+
+Call, once for each subreddit and keyword pair:
+
+- `GET https://api.fetchproof.com/v1/reddit/search?query=invoicing&subreddit=freelance&filter=posts&sort=new&trim=true`
+
+Fill in the `Watch list` Set node:
+
+- `subreddits`: one per line. `r/freelance` and `freelance` both work.
+- `keywords`: one per line. Each keyword is searched inside each subreddit, so 3 subreddits and 4 keywords is 12 searches and up to 12 credits a run.
+- `max_age_days`: skip anything older than this. Default 14.
+- `intent_only`: `true` keeps only posts that read like a request ("is there a tool", "what do you use", "looking for"), a complaint, price talk or a switch, and drops people selling their own product. Set it to `false` to get every match.
+- `search_comments`: `true` also searches comments, which doubles the calls. Comments are where most of the "we moved off X because" replies are.
+
+One row looks like this (snippet trimmed):
+
+```json
+{
+  "ok": true,
+  "type": "post",
+  "subreddit": "smallbusiness",
+  "keyword": "invoicing",
+  "intent": "request",
+  "self_promo": false,
+  "title": "Who is the best banking option for a small Lawn Care business?",
+  "snippet": "For the sake of keeping it brief, Chase and I are at the point that I have no other choice but to leave their bank. Their mobile app isn't letting me send invoices, ...",
+  "author": "...",
+  "score": 1,
+  "comments": 1,
+  "posted_at": "2026-12-04T16:49:22.000Z",
+  "age_hours": 48,
+  "url": "https://www.reddit.com/r/smallbusiness/comments/1yct03n/who_is_the_best_banking_option_for_a_small_lawn/",
+  "id": "t3_1yct03n",
+  "credits_used": 7
+}
+```
+
+`credits_used` is on the first row only and covers the whole run.
+
+Things to know:
+
+- Once the workflow is active, it remembers the ids it has already returned (in the workflow's static data) and only sends new ones the next morning. n8n doesn't save static data on manual test runs, so clicking Run it in the editor shows everything inside `max_age_days` each time.
+- Searches go out one at a time, 1.5 seconds apart, set in the HTTP node's batching option. When Reddit search is rate limited, that pair comes back as an `ok: false` row with the message and the rest of the run carries on. Failed calls aren't charged.
+- Lots of subreddits remove post bodies, and the API returns `[removed]` for those. The workflow treats that as an empty body and matches on the title alone.
+- The intent check is a set of regexes at the top of the `New posts with intent` code node. Add phrases for your niche there, like a competitor's name in the `switch` pattern.
+- Where to send it: put a Slack, Discord or Telegram node after the last step, or a Google Sheets "Append row" node if you'd rather review them in a sheet. Add an IF on `ok` first if you don't want error rows in the channel.
 
 ## Errors
 

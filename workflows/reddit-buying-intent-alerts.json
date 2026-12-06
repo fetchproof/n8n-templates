@@ -1,0 +1,219 @@
+{
+  "name": "Reddit buying-intent alerts (Fetchproof)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "0e8751f4-dcfb-53f5-abed-ab5b72ac89ea",
+      "name": "Every day 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "cc36a085-89ab-5d30-ae5e-cf98ce4f1fc1",
+      "name": "Run it",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "27e58376-8f80-5767-8e29-b662ae6edc05",
+              "name": "subreddits",
+              "value": "freelance\nsmallbusiness",
+              "type": "string"
+            },
+            {
+              "id": "88ada4f3-18ca-5647-be5e-b81e9e5f6259",
+              "name": "keywords",
+              "value": "invoicing\ninvoice app",
+              "type": "string"
+            },
+            {
+              "id": "38d65e1c-9276-5e4e-b631-33e04f5ea1a3",
+              "name": "max_age_days",
+              "value": "14",
+              "type": "string"
+            },
+            {
+              "id": "c56d55f9-32ac-5f57-bc32-6ca3e7935ce4",
+              "name": "intent_only",
+              "value": "true",
+              "type": "string"
+            },
+            {
+              "id": "65b6ad75-37ab-5c09-bc14-52d76c025bc9",
+              "name": "search_comments",
+              "value": "false",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "68a7f6a3-080d-5937-a6e4-a9be68b834b6",
+      "name": "Watch list",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One search per subreddit + keyword. Blank lines, \"r/\" prefixes and duplicates are dropped.\nconst cfg = $input.first().json;\nconst list = (s) => [...new Set(String(s ?? '').split(/[\\n,]+/).map((x) => x.trim()).filter(Boolean))];\nconst subs = list(cfg.subreddits).map((s) => s.replace(/^\\/?r\\//i, ''));\nconst keywords = list(cfg.keywords);\nconst searchComments = String(cfg.search_comments).toLowerCase() === 'true';\nconst out = [];\nfor (const subreddit of subs) {\n  for (const keyword of keywords) {\n    out.push({ json: { subreddit, keyword, filter: 'posts' } });\n    if (searchComments) out.push({ json: { subreddit, keyword, filter: 'comments' } });\n  }\n}\nreturn out;\n"
+      },
+      "id": "89bd80bf-03c5-5b05-b055-0ee612f19253",
+      "name": "One search per pair",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.fetchproof.com/v1/reddit/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.keyword }}"
+            },
+            {
+              "name": "subreddit",
+              "value": "={{ $json.subreddit }}"
+            },
+            {
+              "name": "filter",
+              "value": "={{ $json.filter }}"
+            },
+            {
+              "name": "sort",
+              "value": "new"
+            },
+            {
+              "name": "trim",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          }
+        }
+      },
+      "id": "af1fdc9a-cb35-53e9-87c3-0f34000f90e7",
+      "name": "Search Reddit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flatten every search into one row per post or comment, keep the recent ones that read like\n// someone asking for a tool, complaining, talking price or switching, and skip anything already\n// sent on an earlier run.\nconst cfg = $('Watch list').first().json;\nconst MAX_AGE_DAYS = Number(cfg.max_age_days) || 14;\nconst INTENT_ONLY = String(cfg.intent_only).toLowerCase() !== 'false';\n\nconst INTENT = {\n  request: /\\bi wish\\b|wish there|\\bis there (a|an|any)\\b|\\blooking for\\b|does anyone know|any recommendations?|\\brecommend|need a (tool|app|way|simple)|would (happily )?pay|\\bwhat (do|are) you (all |guys )?(use|using)\\b|\\bany (good )?(tools?|apps?|software)\\b|\\bhow do you (handle|manage|track)\\b/i,\n  complaint: /frustrat|annoy|\\bhate\\b|\\bsucks?\\b|nightmare|tired of|fed up|struggl|waste of time|headache|clunky|bloated|confusing|\\bhard to\\b|can'?t stand|terrible|awful|\\bpain\\b|painful|\\bbroken\\b|\\bbuggy\\b|too complicated/i,\n  price: /too expensive|overpriced|\\bpric(e|ed|es|ing)\\b|\\$\\s?\\d|per month|\\/mo\\b|\\/month|\\bsubscription\\b|price (hike|increase)|raising (their |the )?prices?/i,\n  switch: /switch(ed|ing)? (from|to|over)|\\bmoved (from|to|over)\\b|alternatives? to|\\breplac(e|ed|ing|ement)\\b|\\bditch(ed|ing)?\\b|\\bcancel+(ed|ing)?\\b|\\bmigrat(e|ed|ing)\\b/i,\n};\n// Posts and comments that are someone selling their own thing.\nconst PROMO = /\\bi (built|made|created|developed|launched)\\b|\\bwe (built|made|launched)\\b|^(introducing|launching)\\b|\\bmy (\\w+ )?(app|tool|saas|startup|product)\\b|\\bour (app|tool|saas|product)\\b|\\bi'?m the (founder|co-?founder|developer|maker)\\b|\\bi am the (founder|developer|maker)\\b|roast (it|my)|\\bfree trial\\b|\\bdm me\\b|personal demo|\\bwaitlist\\b|\\bbeta testers?\\b/i;\n\nconst errorOf = (res) => {\n  // When the HTTP node catches a 4xx/5xx, n8n wraps it as \"502 - {...}\". Pull the API message out.\n  let error = res.message || (typeof res.error === 'object' ? res.error?.message : res.error) || 'request failed';\n  const body = String(error).match(/\\{.*\\}/s);\n  if (body) { try { error = JSON.parse(body[0].replace(/\\\\\"/g, '\"')).message || error; } catch {} }\n  return error;\n};\n\nconst searches = $('One search per pair').all();\nconst seen = $getWorkflowStaticData('global');\nseen.ids = seen.ids || {};\nconst now = Date.now();\nconst rows = [];\nconst problems = [];\nlet credits = 0;\n\n$input.all().forEach((item, i) => {\n  const res = item.json;\n  const { subreddit, keyword, filter } = searches[i]?.json ?? {};\n  if (res.success === false || res.error) {\n    problems.push({ ok: false, subreddit, keyword, filter, error: errorOf(res) });\n    return;\n  }\n  credits += res.credits_charged ?? 0;\n  for (const p of res.posts ?? res.comments ?? []) {\n    const id = p.name || p.id;\n    const created = p.created_utc ? p.created_utc * 1000 : Date.parse(p.created_at_iso);\n    const ageHours = Number.isFinite(created) ? (now - created) / 3600000 : null;\n    if (ageHours !== null && ageHours > MAX_AGE_DAYS * 24) continue;\n    if (seen.ids[id]) continue;\n\n    const body = ['[removed]', '[deleted]'].includes(p.selftext) ? '' : String(p.selftext ?? p.body ?? '');\n    const text = `${p.title ?? ''}\\n${body}`.trim();\n    const intent = Object.keys(INTENT).filter((k) => INTENT[k].test(text));\n    const promo = PROMO.test(text);\n    if (INTENT_ONLY && (promo || !intent.length)) continue;\n\n    seen.ids[id] = now;\n    const permalink = p.permalink || p.url || '';\n    rows.push({\n      ok: true,\n      type: filter === 'comments' || String(id).startsWith('t1_') ? 'comment' : 'post',\n      subreddit: p.subreddit ?? subreddit,\n      keyword,\n      intent: intent.join(', '),\n      self_promo: promo,\n      title: p.title ?? null,\n      snippet: body.replace(/\\s+/g, ' ').trim().slice(0, 280),\n      author: p.author ?? null,\n      score: p.score ?? null,\n      comments: p.num_comments ?? null,\n      posted_at: Number.isFinite(created) ? new Date(created).toISOString() : null,\n      age_hours: ageHours === null ? null : Math.round(ageHours),\n      url: permalink.startsWith('http') ? permalink : `https://www.reddit.com${permalink}`,\n      id,\n    });\n  }\n});\n\n// Forget ids older than 90 days so the stored list stays small.\nfor (const [id, t] of Object.entries(seen.ids)) if (now - t > 90 * 86400000) delete seen.ids[id];\n\n// The same post can match two keywords. Keep the first, newest first overall.\nconst unique = [...new Map(rows.map((r) => [r.id, r])).values()].sort((a, b) => (a.age_hours ?? 1e9) - (b.age_hours ?? 1e9));\nif (unique.length) unique[0].credits_used = credits;\nconst out = [...unique, ...problems];\nreturn out.length ? out.map((json) => ({ json })) : [{ json: { ok: true, new_matches: 0, credits_used: credits } }];\n"
+      },
+      "id": "2a4a2245-b963-53f8-8693-e39586fc0981",
+      "name": "New posts with intent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every day 8am": {
+      "main": [
+        [
+          {
+            "node": "Watch list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run it": {
+      "main": [
+        [
+          {
+            "node": "Watch list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Watch list": {
+      "main": [
+        [
+          {
+            "node": "One search per pair",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One search per pair": {
+      "main": [
+        [
+          {
+            "node": "Search Reddit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Reddit": {
+      "main": [
+        [
+          {
+            "node": "New posts with intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
