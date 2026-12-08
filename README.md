@@ -1,15 +1,16 @@
 # n8n templates for Fetchproof
 
-Six n8n workflows I use for pulling public social data into automations. Each one is a JSON file you can import, and every API call goes through a plain HTTP Request node, so you won't need a community node.
+Seven n8n workflows I use for pulling public social data into automations. Each one is a JSON file you can import, and every API call goes through a plain HTTP Request node, so you won't need a community node.
 
 | Workflow | What it does | Credits per run |
 |---|---|---|
 | [`youtube-transcript-and-metadata.json`](workflows/youtube-transcript-and-metadata.json) | Takes a YouTube URL and returns one record with title, channel, views, likes, chapters, the full transcript text and timestamped segments | 2 (1 if the video has no transcript) |
-| [`meta-ad-library-competitor-monitor.json`](workflows/meta-ad-library-competitor-monitor.json) | Runs every Monday at 8am, pulls a brand's active Meta Ad Library ads for one country, and outputs one row per ad sorted by how long it has been running | 1 per page of results |
+| [`meta-ad-library-competitor-monitor.json`](workflows/meta-ad-library-competitor-monitor.json) | Runs every Monday at 8am, pulls a brand's active Meta Ad Library ads for one country, and outputs one row per ad sorted by how long it has been running | 1 per page, up to 5 pages |
 | [`tiktok-viral-video-researcher.json`](workflows/tiktok-viral-video-researcher.json) | Searches TikTok for a keyword and ranks the videos by views divided by the creator's follower count, so small accounts with big videos come first | 1 per page of results |
 | [`instagram-creator-audit.json`](workflows/instagram-creator-audit.json) | Takes an Instagram handle and returns one record: followers, bio link, reel/carousel/photo mix over the latest 12 posts, posting cadence and top hashtags | 2 |
 | [`tiktok-transcript-to-srt-and-hook.json`](workflows/tiktok-transcript-to-srt-and-hook.json) | Takes a list of TikTok URLs and returns one record per video: plain text, an SRT file, the first five seconds of speech, word count and words per minute | 1 per video (0 if it has no captions) |
 | [`reddit-buying-intent-alerts.json`](workflows/reddit-buying-intent-alerts.json) | Every morning, searches the subreddits you pick for your keywords and returns only new posts where someone asks for a tool, complains, talks price or mentions switching. Self-promo posts are dropped | 1 per subreddit and keyword (0 when nothing matches) |
+| [`youtube-weekly-sponsor-scan-to-sheets.json`](workflows/youtube-weekly-sponsor-scan-to-sheets.json) | Every Monday, checks the newest videos from a list of YouTube channels for sponsors (paid-promotion flag, description) and appends one row per sponsor to a Google Sheet. Videos it already checked are skipped | 1 per channel, plus 1 per new video |
 
 They all use the [Fetchproof API](https://fetchproof.com). New accounts get 100 free credits, which covers a lot of test runs. Failed or blocked requests cost nothing.
 
@@ -21,7 +22,7 @@ They all use the [Fetchproof API](https://fetchproof.com). New accounts get 100 
    - Value: your key
 3. Import a workflow: **Workflows → Import from File**, or paste the raw JSON onto the canvas.
 4. Open each HTTP Request node and pick the credential from step 2. n8n doesn't carry credentials across instances, so you'll need to do this once per node.
-5. Edit the Set node (`Video URL`, `Competitor`, `Keyword`, `Handle`, `Video URLs` or `Watch list`) and run it.
+5. Edit the Set node (`Video URL`, `Competitor`, `Keyword`, `Handle`, `Video URLs`, `Watch list` or `Channels`) and run it.
 
 ## YouTube transcript + metadata
 
@@ -56,7 +57,7 @@ To feed it a list of URLs, replace the manual trigger and Set node with a Google
 ## Meta Ad Library competitor monitor
 
 ```
-Every Monday 8am → Competitor → Get active ads → One row per ad → Longest running first
+Every Monday 8am (or Run it) → Competitor → Get active ads → One row per ad → Longest running first
 ```
 
 Call:
@@ -72,7 +73,7 @@ Things you might change:
 - **Several competitors:** put one item per brand in the Set node (or read them from a sheet). The HTTP node runs once per item.
 - **Page ID instead of name:** if the name matches the wrong page, look up the exact page with `GET /v1/facebook/adLibrary/search/companies?query=...`, then swap `companyName` for `pageId`.
 - **Save the rows:** add a Google Sheets "Append row" node, or Postgres/Airtable, after the sort.
-- **More than one page:** the response includes a `cursor`. Pass it back as `cursor` to get the next page.
+- **Pages:** `Get active ads` uses the HTTP Request node's built-in pagination. It sends the response's `cursor` back as the `cursor` query parameter and stops when `cursor` comes back null or a page is empty. It's capped at 5 pages (5 credits) per competitor. Change **Max Pages** under Options → Pagination if you want more or fewer. Each page comes out as its own item, and `One row per ad` reads all of them and drops duplicate ad ids.
 
 ## TikTok viral video researcher
 
@@ -231,6 +232,57 @@ Things to know:
 - Lots of subreddits remove post bodies, and the API returns `[removed]` for those. The workflow treats that as an empty body and matches on the title alone.
 - The intent check is a set of regexes at the top of the `New posts with intent` code node. Add phrases for your niche there, like a competitor's name in the `switch` pattern.
 - Where to send it: put a Slack, Discord or Telegram node after the last step, or a Google Sheets "Append row" node if you'd rather review them in a sheet. Add an IF on `ok` first if you don't want error rows in the channel.
+
+## Weekly YouTube sponsor scan to Google Sheets
+
+```
+Every Monday 9am (or Run it) → Channels → One item per channel → Latest videos → New videos only → Get sponsors → One row per sponsor → Append to Google Sheet
+```
+
+Calls:
+
+- `GET https://api.fetchproof.com/v1/youtube/channel-videos?handle=LinusTechTips&sort=latest`, once per channel
+- `GET https://api.fetchproof.com/v1/youtube/video/sponsors?url=...`, once per new video
+
+Fill in the `Channels` Set node:
+
+- `channels`: one per line. `@handle`, `https://www.youtube.com/@handle` and `https://www.youtube.com/channel/UC...` all work.
+- `videos_per_channel`: how many of the newest uploads to check per channel. Default 5, max 30. Shorts are skipped.
+- `include_videos_without_sponsors`: `false` writes rows only for videos with a suspected sponsor. Set it to `true` if you also want a row for every video that had none.
+
+Then open `Append to Google Sheet`, pick your Google Sheets credential, the spreadsheet and the tab. Columns are mapped by header name, so give the tab this header row (or start with an empty tab):
+
+```
+scanned_on | channel | video_title | video_url | published | sponsor | website | confidence | evidence | paid_promotion | detection | error
+```
+
+One row looks like this:
+
+```json
+{
+  "scanned_on": "2026-12-08",
+  "channel": "@LinusTechTips",
+  "video_title": "What really happens in a projector factory…",
+  "video_url": "https://www.youtube.com/watch?v=i06U2avzGl0",
+  "published": "2d ago",
+  "sponsor": "XGIMI",
+  "website": "https://xgimi.technology/4B4JSlN",
+  "confidence": "high",
+  "evidence": "description: Huge thanks to XGIMI for sponsoring this video! Check out XGIMI's projectors: https://xgimi.technology/4B4JSlN",
+  "paid_promotion": "no",
+  "detection": "sponsors_found",
+  "error": ""
+}
+```
+
+A video with two sponsors gets two rows.
+
+Things to know:
+
+- Sponsors are inferred from public evidence: YouTube's paid-promotion flag and the video description. It isn't official YouTube data, so treat `confidence` as a hint and check the `evidence` column before you act on a row.
+- Once the workflow is active, it remembers which videos it already checked (in the workflow's static data), so each video costs 1 credit once. With 10 channels and 5 videos each, the first run is up to 60 credits and later weeks are 10 plus whatever got uploaded. Manual runs in the editor don't save static data, so clicking Run it re-checks everything each time.
+- Calls go out one at a time, 1 second apart. A channel that can't be found, or a call that fails, becomes a row with `error` filled in and the rest of the run carries on. Failed videos aren't remembered, so they get retried the next week, and failed calls aren't charged.
+- If you want to try a channel or a single video before setting this up, the [free sponsor discovery tool](https://fetchproof.com/tools/sponsor-discovery) runs the same check in the browser with no key.
 
 ## Errors
 

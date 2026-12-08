@@ -1,0 +1,295 @@
+{
+  "name": "Weekly YouTube sponsor scan to Google Sheets (Fetchproof)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "9c510092-52bb-565b-8702-9d758ff9908b",
+      "name": "Every Monday 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "2edaa40b-2fe9-5d23-b7a4-2ffe8d29cebd",
+      "name": "Run it",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d7d84e2a-c64a-5e48-a6b9-bd21ae05e098",
+              "name": "channels",
+              "value": "@LinusTechTips\n@mkbhd\nhttps://www.youtube.com/@veritasium",
+              "type": "string"
+            },
+            {
+              "id": "fa0e53ab-8475-5820-972a-c7e0062815aa",
+              "name": "videos_per_channel",
+              "value": "5",
+              "type": "string"
+            },
+            {
+              "id": "f7c65f30-75d1-5989-a1f5-755fd67b5089",
+              "name": "include_videos_without_sponsors",
+              "value": "false",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a770c7f1-2658-56af-ae72-c79b34c624ce",
+      "name": "Channels",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per channel. Takes @handles, channel URLs (youtube.com/@name or /channel/UC...)\n// and bare UC... channel IDs, one per line or comma separated. Duplicates are dropped.\nconst cfg = $input.first().json;\nconst perChannel = Math.min(Math.max(parseInt(cfg.videos_per_channel, 10) || 5, 1), 30);\nconst out = [];\nconst seen = new Set();\nconst skipped = [];\nfor (const raw of String(cfg.channels ?? '').split(/[\\n,]+/)) {\n  const s = raw.trim();\n  if (!s) continue;\n  let query = null;\n  let m;\n  if ((m = s.match(/youtube\\.com\\/channel\\/(UC[\\w-]{22})/i)) || (m = s.match(/^(UC[\\w-]{22})$/))) {\n    query = 'channelId=' + m[1];\n  } else if ((m = s.match(/youtube\\.com\\/@([^/?#\\s]+)/i)) || (m = s.match(/^@?([\\w.\\-]{3,30})$/))) {\n    query = 'handle=' + encodeURIComponent(decodeURIComponent(m[1]));\n  }\n  if (!query) { skipped.push(s); continue; }\n  if (seen.has(query)) continue;\n  seen.add(query);\n  out.push({ json: { channel: s, query: query + '&sort=latest', videos_per_channel: perChannel } });\n}\nif (!out.length) {\n  throw new Error('No channels to scan. Put @handles or channel URLs in the Channels node' + (skipped.length ? ` (couldn't read: ${skipped.join(', ')})` : '') + '.');\n}\nreturn out;\n"
+      },
+      "id": "ddeead4c-5a04-5d7c-a273-27efc8e1c568",
+      "name": "One item per channel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.fetchproof.com/v1/youtube/channel-videos?{{ $json.query }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "8df9d53b-5bbd-5ed2-9d7a-ec5bda4cdc60",
+      "name": "Latest videos",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Newest N videos per channel. Videos an earlier scheduled run already checked are skipped,\n// so each video costs 1 credit once, not once a week.\nconst channels = $('One item per channel').all();\nconst memory = $getWorkflowStaticData('global');\nmemory.scanned = memory.scanned || {};\nconst out = [];\n$input.all().forEach((item, i) => {\n  const ch = channels[i]?.json ?? {};\n  const res = item.json;\n  if (res.success === false || res.error) return; // reported as an error row in the last step\n  const videos = (res.videos ?? [])\n    .filter((v) => v && v.id && (v.type ?? 'video') === 'video')\n    .slice(0, ch.videos_per_channel || 5);\n  for (const v of videos) {\n    if (memory.scanned[v.id]) continue;\n    out.push({\n      json: {\n        channel: ch.channel,\n        video_id: v.id,\n        video_url: v.url || `https://www.youtube.com/watch?v=${v.id}`,\n        title: v.title ?? '',\n        published: v.publishedTimeText ?? '',\n      },\n    });\n  }\n});\nreturn out;\n"
+      },
+      "id": "5eced3a4-61f5-5361-93ff-385313127f41",
+      "name": "New videos only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.fetchproof.com/v1/youtube/video/sponsors",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.video_url }}"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "4605aec6-5828-5d7d-a641-28910a8959bf",
+      "name": "Get sponsors",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One sheet row per suspected sponsor. Every row has the same columns so the Google Sheets\n// node can map them by header name. Failed calls become rows with `error` filled in and\n// aren't remembered, so they get retried next week.\nconst cfg = $('Channels').first().json;\nconst KEEP_EMPTY = String(cfg.include_videos_without_sponsors).toLowerCase() === 'true';\nconst channels = $('One item per channel').all();\nconst videos = $('New videos only').all();\nconst memory = $getWorkflowStaticData('global');\nmemory.scanned = memory.scanned || {};\nconst scanned_on = new Date().toISOString().slice(0, 10);\n\nconst COLUMNS = ['scanned_on', 'channel', 'video_title', 'video_url', 'published', 'sponsor', 'website',\n  'confidence', 'evidence', 'paid_promotion', 'detection', 'error'];\nconst row = (fields) => {\n  const json = {};\n  for (const c of COLUMNS) json[c] = '';\n  return { json: Object.assign(json, { scanned_on }, fields) };\n};\nconst errorOf = (res) => {\n  // When the HTTP node catches a 4xx/5xx, n8n wraps it as \"402 - {...}\". Pull the API message out.\n  let error = res.message || (typeof res.error === 'object' ? res.error?.message : res.error) || 'request failed';\n  const body = String(error).match(/\\{.*\\}/s);\n  if (body) { try { error = JSON.parse(body[0].replace(/\\\\\"/g, '\"')).message || error; } catch {} }\n  return String(error);\n};\n\nconst rows = [];\n$('Latest videos').all().forEach((item, i) => {\n  const res = item.json;\n  if (res.success === false || res.error) rows.push(row({ channel: channels[i]?.json.channel ?? '', error: errorOf(res) }));\n});\n\n$input.all().forEach((item, i) => {\n  const v = videos[i]?.json ?? {};\n  const res = item.json;\n  const base = { channel: v.channel ?? '', video_title: v.title ?? '', video_url: v.video_url ?? '', published: v.published ?? '' };\n  if (res.success === false || res.error || !res.video) {\n    rows.push(row({ ...base, error: errorOf(res) }));\n    return;\n  }\n  memory.scanned[v.video_id] = scanned_on;\n  base.channel = res.video.channel?.handle || base.channel;\n  base.video_title = res.video.title || base.video_title;\n  base.paid_promotion = res.video.isPaidPromotion ? 'yes' : 'no';\n  base.detection = res.sponsorDetection?.status ?? '';\n  const sponsors = res.suspectedSponsors ?? [];\n  if (!sponsors.length) {\n    if (KEEP_EMPTY) rows.push(row(base));\n    return;\n  }\n  for (const s of sponsors) {\n    rows.push(row({\n      ...base,\n      sponsor: s.name ?? '',\n      website: s.website ?? '',\n      confidence: s.confidence ?? '',\n      evidence: (s.evidence ?? []).map((e) => `${e.source}: ${e.text}`).join(' | ').slice(0, 500),\n    }));\n  }\n});\n\n// Keep the memory from growing forever: the newest 5,000 video ids are plenty.\nconst ids = Object.keys(memory.scanned);\nif (ids.length > 5000) for (const id of ids.slice(0, ids.length - 5000)) delete memory.scanned[id];\n\nreturn rows;\n"
+      },
+      "id": "8429f20f-c7d5-5885-aeb5-8460a7d84cb4",
+      "name": "One row per sponsor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "1b766967-0490-56ca-88c1-606a5cad0e3d",
+      "name": "Append to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday 9am": {
+      "main": [
+        [
+          {
+            "node": "Channels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run it": {
+      "main": [
+        [
+          {
+            "node": "Channels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Channels": {
+      "main": [
+        [
+          {
+            "node": "One item per channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per channel": {
+      "main": [
+        [
+          {
+            "node": "Latest videos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Latest videos": {
+      "main": [
+        [
+          {
+            "node": "New videos only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New videos only": {
+      "main": [
+        [
+          {
+            "node": "Get sponsors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get sponsors": {
+      "main": [
+        [
+          {
+            "node": "One row per sponsor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One row per sponsor": {
+      "main": [
+        [
+          {
+            "node": "Append to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
