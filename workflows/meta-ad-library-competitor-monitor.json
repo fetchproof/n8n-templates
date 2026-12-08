@@ -21,7 +21,18 @@
       "typeVersion": 1.2,
       "position": [
         0,
-        0
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5f0a1c9e-3b7d-4e62-9a41-8c2d6b7e0f13",
+      "name": "Run it",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
       ]
     },
     {
@@ -76,7 +87,27 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "cursor",
+                    "value": "={{ $response.body.cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.cursor || !($response.body.results ?? []).length }}",
+              "limitPagesFetched": true,
+              "maxRequests": 5,
+              "requestInterval": 1000
+            }
+          }
+        }
       },
       "id": "2ce73659-e207-46eb-835d-65a894ae39f8",
       "name": "Get active ads",
@@ -90,7 +121,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// One row per ad, flattened for a sheet or a database.\nconst res = $input.first().json;\nif (res.success === false) {\n  return [{ json: { ok: false, error: res.error || res.message || 'request failed' } }];\n}\nconst now = Date.now() / 1000;\nreturn (res.results ?? []).map((ad) => {\n  const s = ad.snapshot ?? {};\n  const card = (s.cards ?? [])[0] ?? {};\n  const started = ad.start_date ?? null;\n  const days = started ? Math.max(0, Math.round(((ad.is_active ? now : (ad.end_date ?? now)) - started) / 86400)) : null;\n  const hasVideo = (s.videos ?? []).length > 0 || !!card.video_sd_url || !!card.video_hd_url;\n  return {\n    json: {\n      ad_archive_id: ad.ad_archive_id,\n      page_name: ad.page_name,\n      active: ad.is_active,\n      started: ad.start_date_string ?? null,\n      days_running: days,\n      format: s.display_format ?? (hasVideo ? 'VIDEO' : 'IMAGE'),\n      platforms: (ad.publisher_platform ?? []).join(', '),\n      // Catalog ads use a template title like {{product.name}}; fall back to the first card.\n      headline: (s.title && !s.title.includes('{{')) ? s.title : (card.title ?? ''),\n      body: s.body?.text ?? card.body ?? '',\n      cta: s.cta_text ?? card.cta_text ?? '',\n      landing_url: s.link_url ?? card.link_url ?? '',\n      library_url: ad.url ?? `https://www.facebook.com/ads/library/?id=${ad.ad_archive_id}`,\n    },\n  };\n});"
+        "jsCode": "// One row per ad, flattened for a sheet or a database. The HTTP node follows the cursor,\n// so there's one input item per page (and per competitor); this reads all of them.\nconst now = Date.now() / 1000;\nconst rows = [];\nconst seen = new Set();\nfor (const item of $input.all()) {\n  const res = item.json;\n  if (res.success === false || res.error) {\n    rows.push({ json: { ok: false, error: res.message || (typeof res.error === 'object' ? res.error?.message : res.error) || 'request failed' } });\n    continue;\n  }\n  for (const ad of res.results ?? []) {\n    if (seen.has(ad.ad_archive_id)) continue;\n    seen.add(ad.ad_archive_id);\n    const s = ad.snapshot ?? {};\n    const card = (s.cards ?? [])[0] ?? {};\n    const started = ad.start_date ?? null;\n    const days = started ? Math.max(0, Math.round(((ad.is_active ? now : (ad.end_date ?? now)) - started) / 86400)) : null;\n    const hasVideo = (s.videos ?? []).length > 0 || !!card.video_sd_url || !!card.video_hd_url;\n    rows.push({\n      json: {\n        ad_archive_id: ad.ad_archive_id,\n        page_name: ad.page_name,\n        active: ad.is_active,\n        started: ad.start_date_string ?? null,\n        days_running: days,\n        format: s.display_format ?? (hasVideo ? 'VIDEO' : 'IMAGE'),\n        platforms: (ad.publisher_platform ?? []).join(', '),\n        // Catalog ads use a template title like {{product.name}}; fall back to the first card.\n        headline: (s.title && !s.title.includes('{{')) ? s.title : (card.title ?? ''),\n        body: s.body?.text ?? card.body ?? '',\n        cta: s.cta_text ?? card.cta_text ?? '',\n        landing_url: s.link_url ?? card.link_url ?? '',\n        library_url: ad.url ?? `https://www.facebook.com/ads/library/?id=${ad.ad_archive_id}`,\n      },\n    });\n  }\n}\nreturn rows;\n"
       },
       "id": "1cfda804-6c15-4e6b-bb57-a0131214c6bf",
       "name": "One row per ad",
@@ -162,6 +193,17 @@
         [
           {
             "node": "Longest running first",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run it": {
+      "main": [
+        [
+          {
+            "node": "Competitor",
             "type": "main",
             "index": 0
           }
